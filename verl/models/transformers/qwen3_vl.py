@@ -20,9 +20,13 @@ from typing import Optional
 
 import torch
 from transformers.models.qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLCausalLMOutputWithPast,
     Qwen3VLForConditionalGeneration,
 )
+
+try:
+    from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLCausalLMOutputWithPast
+except ImportError:  # transformers >= 5.2x shares one multimodal causal-LM output class
+    from transformers.modeling_outputs import MultimodalCausalLMOutputWithPast as Qwen3VLCausalLMOutputWithPast
 
 from verl.utils.transformers_compat import unpack_visual_output
 

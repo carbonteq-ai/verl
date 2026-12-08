@@ -16,6 +16,8 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from omegaconf import OmegaConf
+
 from verl.checkpoint_engine.base import CheckpointEngineWorker
 from verl.workers.engine_workers import ActorRolloutRefWorker
 
@@ -126,13 +128,11 @@ def test_lora_adapter_is_staged_before_rollout_weights_wake(monkeypatch):
     )
     worker = ActorRolloutRefWorker.__new__(ActorRolloutRefWorker)
     worker.config = SimpleNamespace(
-        rollout=SimpleNamespace(
-            checkpoint_engine=SimpleNamespace(backend="naive"),
-            free_cache_engine=True,
-        )
+        rollout=OmegaConf.create({"name": "vllm", "checkpoint_engine": {"backend": "naive"}, "free_cache_engine": True})
     )
     worker.actor = SimpleNamespace(engine=engine)
     worker.rollout = rollout
+    worker.lora_resync_base = False
     worker.base_sync_done = True
     worker.layered_summon = False
     worker.peft_merge = False
@@ -141,6 +141,7 @@ def test_lora_adapter_is_staged_before_rollout_weights_wake(monkeypatch):
     monkeypatch.setattr("verl.workers.engine_workers.set_expandable_segments", lambda _enabled: None)
     monkeypatch.setattr("verl.workers.engine_workers.aggressive_empty_cache", lambda **_kwargs: None)
     monkeypatch.setattr("verl.workers.engine_workers.log_gpu_memory_usage", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("torch.distributed.barrier", lambda *_args, **_kwargs: None)
 
     asyncio.run(ActorRolloutRefWorker.update_weights.__wrapped__(worker, global_steps=1, mode="naive"))
 

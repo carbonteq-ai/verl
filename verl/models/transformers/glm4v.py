@@ -23,11 +23,15 @@ import torch
 import torch.distributed as dist
 from transformers.modeling_flash_attention_utils import _flash_attention_forward, fa_peft_integration_check
 from transformers.models.glm4v.modeling_glm4v import (
-    Glm4vCausalLMOutputWithPast,
     Glm4vForConditionalGeneration,
     Glm4vTextAttention,
 )
 from transformers.utils import is_flash_attn_2_available, is_flash_attn_greater_or_equal_2_10
+
+try:
+    from transformers.models.glm4v.modeling_glm4v import Glm4vCausalLMOutputWithPast
+except ImportError:  # transformers >= 5.2x shares one multimodal causal-LM output class
+    from transformers.modeling_outputs import MultimodalCausalLMOutputWithPast as Glm4vCausalLMOutputWithPast
 
 from verl.utils.device import is_npu_available
 from verl.utils.transformers_compat import unpack_visual_output

@@ -40,7 +40,7 @@ install_requires = [
     "pylatexenc",
     "ray[default]>=2.41.0",
     "torchdata",
-    "transferqueue==0.1.8",
+    "transferqueue==0.1.12",
     "tensordict>=0.8.0,<=0.10.0,!=0.9.0",
     # CarbonTeq: the model patches target the transformers 5.25 module layout
     # (shared multimodal outputs, ``cache`` instead of ``past_key_values``).

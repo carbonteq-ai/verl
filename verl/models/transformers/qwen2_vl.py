@@ -23,10 +23,14 @@ import torch.distributed as dist
 from transformers.modeling_flash_attention_utils import _flash_attention_forward, fa_peft_integration_check
 from transformers.models.qwen2_vl.modeling_qwen2_vl import (
     Qwen2VLAttention,
-    Qwen2VLCausalLMOutputWithPast,
     Qwen2VLForConditionalGeneration,
 )
 from transformers.utils import is_flash_attn_2_available, is_flash_attn_greater_or_equal_2_10
+
+try:
+    from transformers.models.qwen2_vl.modeling_qwen2_vl import Qwen2VLCausalLMOutputWithPast
+except ImportError:  # transformers >= 5.2x shares one multimodal causal-LM output class
+    from transformers.modeling_outputs import MultimodalCausalLMOutputWithPast as Qwen2VLCausalLMOutputWithPast
 
 from verl.utils.device import is_npu_available
 from verl.utils.transformers_compat import is_transformers_version_in_range, unpack_visual_output

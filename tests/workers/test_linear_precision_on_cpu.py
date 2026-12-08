@@ -9,7 +9,7 @@ from verl.utils.linear_precision import (
     prepare_fp32_lora_leaves,
     register_contiguous_linear_output_gradients,
 )
-from verl.workers.config.engine import FSDPEngineConfig, QATEngineConfig
+from verl.workers.config.engine import FSDPEngineConfig
 
 
 def adapter_model():
@@ -92,7 +92,6 @@ def test_adapter_rejects_non_fp32_parameter_view():
         ({"strategy": "fsdp2", "use_orig_params": True}, "FSDP1"),
         ({"use_orig_params": False}, "use_orig_params"),
         ({"use_orig_params": True, "model_dtype": "bf16"}, "model_dtype"),
-        ({"use_orig_params": True, "qat": QATEngineConfig(enable=True)}, "QAT"),
     ],
 )
 def test_precision_config_rejects_unqualified_combinations(kwargs, match):

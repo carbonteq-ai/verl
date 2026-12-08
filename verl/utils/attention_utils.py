@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 from typing import Callable
 
 _index_first_axis, _pad_input, _rearrange, _unpad_input = None, None, None, None
@@ -31,8 +32,14 @@ def _get_attention_functions() -> tuple[Callable, Callable, Callable, Callable]:
     if use_flash_attn:
         try:
             from flash_attn.bert_padding import index_first_axis, pad_input, rearrange, unpad_input
-        except ImportError:
+        except ImportError as error:
             use_flash_attn = False
+            if error.name not in {"flash_attn", "flash_attn.bert_padding"}:
+                # CarbonTeq: an installed but broken flash-attn would otherwise be silent. The pure-torch
+                # helpers are value-identical indexing, so fall back, but say why.
+                logging.getLogger(__name__).warning(
+                    "flash_attn.bert_padding failed to import (%s); using the pure-torch padding helpers", error
+                )
 
     if not use_flash_attn:
         from verl.utils.attention_padding_utils import index_first_axis, pad_input, rearrange, unpad_input

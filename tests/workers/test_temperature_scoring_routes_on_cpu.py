@@ -22,14 +22,22 @@ def test_actual_fsdp_output_route_temperature_scores_and_gradients(packed, dtype
     values = [-12.0, -4.0, 0.0, 2.0]
     logits = torch.tensor(values, dtype=dtype).repeat((1, 5, 1) if packed else (2, 3, 1)).requires_grad_()
     batch = TensorDict({"input_ids": input_ids}, batch_size=[])
-    tu.assign_non_tensor(batch, use_remove_padding=packed, pad_mode=DatasetPadMode.NO_PADDING,
-                         use_fused_kernels=False, calculate_entropy=False, calculate_sum_pi_squared=False)
+    tu.assign_non_tensor(
+        batch,
+        use_remove_padding=packed,
+        pad_mode=DatasetPadMode.NO_PADDING,
+        use_fused_kernels=False,
+        calculate_entropy=False,
+        calculate_sum_pi_squared=False,
+    )
     output_args = {"input_ids_rmpad_rolled": torch.zeros(5, dtype=torch.long)}
-    output_args.update({"temperature_rmpad": flat_temperatures, "pad_size": 0} if packed
-                       else {"temperature": temperatures})
+    output_args.update(
+        {"temperature_rmpad": flat_temperatures, "pad_size": 0} if packed else {"temperature": temperatures}
+    )
     engine = object.__new__(FSDPEngineWithLMHead)
     engine.use_ulysses_sp = False
-    engine.engine_config = SimpleNamespace(entropy_checkpointing=False)
+    engine.engine_config = SimpleNamespace(entropy_checkpointing=False, batch_invariant=False)
+
     # Execute the real CPU fallback normalizer, avoiding an optional CUDA-only CE kernel.
     def cpu_logprobs(logits, labels, inplace_backward=True):
         return logprobs_from_logits_v2(logits, labels)

@@ -34,6 +34,8 @@ def test_greedy_reward_baseline_does_not_request_score_centering_heads():
 
 
 class _StubTrainer(PPOTrainer):
+    use_critic = False
+
     def on_step_end(self):
         pass
 
@@ -246,17 +248,16 @@ def test_sync_failure_refill_overrides_dataloader_generation_batch_size():
     warning.assert_any_call("data.gen_batch_size=8 is overridden to 1.")
 
 
-def test_builtin_filter_groups_warns_when_total_generation_limit_is_configured():
+def test_builtin_filter_groups_honors_total_generation_limit():
+    # CarbonTeq: the V1 ReplayBuffer bounds Sync DAPO replacement by max_num_gen_batches, so upstream's
+    # "ignored" warning does not apply.
     trainer = _trainer_with_filter_groups({"enable": True, "metric": "acc", "max_num_gen_batches": 10})
 
     with patch("verl.trainer.ppo.v1.trainer_base.logger.warning") as warning:
-        trainer._build_replay_buffer()
+        replay_buffer = trainer._build_replay_buffer()
 
-    warning.assert_called_once_with(
-        "algorithm.filter_groups.max_num_gen_batches=%s is ignored by the built-in V1 ReplayBuffer; "
-        "use max_inflight_gen_batches to bound concurrent Sync DAPO generation.",
-        10,
-    )
+    warning.assert_not_called()
+    assert replay_buffer.max_num_gen_batches == 10
 
 
 @pytest.mark.parametrize("score_centering", [True, False])
@@ -292,8 +293,10 @@ def test_fit_cleans_only_allocated_batches_when_recipe_reuses_evidence(monkeypat
     from verl.trainer.ppo.v1 import trainer_base
 
     trainer = _StubTrainer.__new__(_StubTrainer)
+    trainer.train_dataloader_it = None
     trainer.config = OmegaConf.create(
         {
+            "data": {},
             "trainer": {
                 "project_name": "test",
                 "experiment_name": "reuse",
@@ -549,6 +552,7 @@ def test_admitted_partial_batches_normalize_the_loss_over_their_real_rows():
                     "ppo_epochs": 1,
                     "data_loader_seed": 1,
                     "shuffle": False,
+                    "policy_loss": {},
                 },
                 "rollout": {"n": 2, "temperature": 1.0},
             },

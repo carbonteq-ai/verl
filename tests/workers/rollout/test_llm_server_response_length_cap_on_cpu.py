@@ -220,4 +220,6 @@ async def test_resume_preserves_exact_tokens_logprobs_and_policy_span(monkeypatc
         "global_steps": 8,
         "min_global_steps": 7,
         "max_global_steps": 8,
+        # Upstream v0.10.0 reports the prefix-cache hit of the first request.
+        "num_cached_tokens": None,
     }

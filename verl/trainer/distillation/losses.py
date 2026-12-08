@@ -503,6 +503,10 @@ def _teacher_log_probs_to_response(data: TensorDict) -> torch.Tensor:
             response_log_probs.append(F.pad(response, (0, response_width - response_len_int)))
         return torch.stack(response_log_probs)
 
+    if teacher_log_probs.ndim == 2:
+        # Flat packed ``[total_tokens, 1]`` values, laid out like the model's packed log probabilities.
+        return no_padding_2_padding(teacher_log_probs, data).squeeze(-1)
+
     prompts = data["prompts"]
     responses = data["responses"]
     if prompts.is_nested or responses.is_nested:

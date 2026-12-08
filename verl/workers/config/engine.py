@@ -336,8 +336,6 @@ class FSDPEngineConfig(EngineConfig):
                 raise ValueError("lora_fp32_compute requires FSDP1 with use_orig_params=True")
             if self.model_dtype not in ("fp32", "float32"):
                 raise ValueError("lora_fp32_compute requires model_dtype=fp32 to preserve adapter initialization")
-            if self.qat.enable:
-                raise ValueError("lora_fp32_compute is not qualified with QAT")
 
 
 @dataclass

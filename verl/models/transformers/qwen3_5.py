@@ -22,10 +22,12 @@ from typing import Optional
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
-from transformers.models.qwen3_5.modeling_qwen3_5 import (
-    Qwen3_5CausalLMOutputWithPast,
-    Qwen3_5ForConditionalGeneration,
-)
+from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration
+
+try:
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5CausalLMOutputWithPast
+except ImportError:  # transformers >= 5.2x shares one multimodal causal-LM output class
+    from transformers.modeling_outputs import MultimodalCausalLMOutputWithPast as Qwen3_5CausalLMOutputWithPast
 
 from verl.utils.ulysses import (
     get_ulysses_sequence_parallel_group,
@@ -191,16 +193,33 @@ def _packed_chunk_gated_delta_rule(
     return torch.cat(outputs, dim=1), None
 
 
+# Native (unpatched) GatedDeltaNet forwards by class, recorded by apply_monkey_patch before
+# it replaces them. Cached generation delegates to these; the packed training path is ours.
+NATIVE_GATED_DELTA_NET_FORWARDS: dict[type, object] = {}
+
+
 def qwen3_5_gated_delta_net_forward(
     self,
     hidden_states: torch.Tensor,
-    cache_params=None,
+    cache=None,
     attention_mask: Optional[torch.Tensor] = None,
     cu_seqlens: Optional[torch.LongTensor] = None,
     cu_seqlens_cpu: Optional[torch.LongTensor] = None,
+    cache_params=None,
+    **kwargs,
 ):
+    # transformers renamed ``cache_params`` to ``cache``; accept either.
+    cache_params = cache if cache is not None else cache_params
     if cu_seqlens is not None and cache_params is not None:
         raise NotImplementedError("Packed Qwen3.5 linear attention does not support cached forward.")
+    if cache_params is not None and not hasattr(cache_params, "conv_states"):
+        # Newer transformers caches (``get_recurrent_state``) are only used by generation;
+        # delegate cached forwards to the unpatched native implementation.
+        for cls in type(self).__mro__:
+            native = NATIVE_GATED_DELTA_NET_FORWARDS.get(cls)
+            if native is not None:
+                return native(self, hidden_states, cache=cache_params, attention_mask=attention_mask, **kwargs)
+        raise NotImplementedError("Cached Qwen3.5 linear attention requires the native forward to be recorded.")
 
     module = import_module(self.__class__.__module__)
     hidden_states = module.apply_mask_to_padding_states(hidden_states, attention_mask)
@@ -362,9 +381,12 @@ def qwen3_5_decoder_layer_forward(
     position_embeddings: tuple[torch.Tensor, torch.Tensor],
     attention_mask: Optional[torch.Tensor] = None,
     position_ids: Optional[torch.LongTensor] = None,
+    cache=None,
     past_key_values=None,
     **kwargs,
 ):
+    # transformers renamed ``past_key_values`` to ``cache``; accept either.
+    cache = cache if cache is not None else past_key_values
     cu_seqlens = kwargs.pop("cu_seqlens", None)
     cu_seqlens_cpu = kwargs.pop("cu_seqlens_cpu", None)
     residual = hidden_states
@@ -386,7 +408,7 @@ def qwen3_5_decoder_layer_forward(
     if block_type == "linear_attention":
         hidden_states = self.linear_attn(
             hidden_states=hidden_states,
-            cache_params=past_key_values,
+            cache=cache,
             attention_mask=attention_mask,
             cu_seqlens=cu_seqlens,
             cu_seqlens_cpu=cu_seqlens_cpu,
@@ -396,7 +418,7 @@ def qwen3_5_decoder_layer_forward(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             position_embeddings=position_embeddings,
             **kwargs,
         )

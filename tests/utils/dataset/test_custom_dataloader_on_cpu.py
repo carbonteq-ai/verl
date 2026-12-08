@@ -403,6 +403,11 @@ def trainer_class(replay_types):
         "os": os,
         "torch": torch,
         "find_latest_ckpt_path": Mock(return_value=None),
+        # CarbonTeq trainer names: no prompt selector and plain replay buffers here.
+        "load_prompt_selector": lambda *_args, **_kwargs: None,
+        "PromptSelector": object,
+        "ActiveSamplingReplayBuffer": type("ActiveSamplingReplayBuffer", (), {}),
+        "core_algos": SimpleNamespace(AdvantageEstimator=SimpleNamespace(SAMPO="sampo")),
         "Role": SimpleNamespace(Critic="critic"),
         "logger": logging.getLogger(__name__),
         "collate_fn": lambda batch: batch,

@@ -24,7 +24,9 @@ def test_qwen_padded_engine_retains_native_forward(monkeypatch, packed):
     for cls in classes:
         monkeypatch.setattr(cls, "forward", cls.forward)
     for cls in [modeling_qwen3_5.Qwen3_5VisionModel, modeling_qwen3_5_moe.Qwen3_5MoeVisionModel]:
-        monkeypatch.setattr(cls, "fast_pos_embed_interpolate", cls.fast_pos_embed_interpolate)
+        monkeypatch.setattr(
+            cls, "fast_pos_embed_interpolate", getattr(cls, "fast_pos_embed_interpolate", None), raising=False
+        )
     config = SimpleNamespace(model_type="qwen3_5", num_attention_heads=2, num_key_value_heads=1)
     model_type = type("QwenPaddingProbe", (), {"__module__": modeling_qwen3_5.__name__})
     model = model_type()

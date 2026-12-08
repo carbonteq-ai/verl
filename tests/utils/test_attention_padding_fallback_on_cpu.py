@@ -30,7 +30,7 @@ def test_padding_without_flash_attention_preserves_values_and_gradients(monkeypa
     torch.testing.assert_close(x.grad, mask.unsqueeze(-1).expand_as(x).to(dtype))
 
 
-def test_broken_flash_dependency_is_not_hidden(monkeypatch):
+def test_broken_flash_dependency_falls_back_with_a_warning(monkeypatch, caplog):
     original = builtins.__import__
 
     def importing(name, *args, **kwargs):
@@ -40,5 +40,7 @@ def test_broken_flash_dependency_is_not_hidden(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", importing)
     monkeypatch.setattr("verl.utils.device.is_torch_npu_available", lambda **kwargs: False)
-    with pytest.raises(ModuleNotFoundError, match="broken transitive"):
-        attention_utils._get_attention_functions()
+    with caplog.at_level("WARNING"):
+        functions = attention_utils._get_attention_functions()
+    assert functions[1].__module__ == "verl.utils.attention_padding_utils"
+    assert "broken transitive dependency" in caplog.text

@@ -1176,7 +1176,7 @@ class PPOTrainer(ABC):
             if self.config.data.get("custom_dataloader") is not None:
                 raise FileNotFoundError(f"Cannot resume custom dataloader: missing {dataloader_local_path}")
             logger.warning(f"Warning: No dataloader state found at {dataloader_local_path}, will start from scratch")
-        if self.prompt_selector is not None:
+        if getattr(self, "prompt_selector", None) is not None:
             self.prompt_selector.load_checkpoint(global_step_folder)
 
         # 5. restore TransferQueue state (async modes). Re-issuing the restored in-flight prompts is
@@ -1289,7 +1289,7 @@ class PPOTrainer(ABC):
             if os.path.exists(dataloader_local_path):
                 os.remove(dataloader_local_path)
             logger.info("Saving model checkpoint without dataloader state; full training resume is unsupported.")
-        if self.prompt_selector is not None:
+        if getattr(self, "prompt_selector", None) is not None:
             self.prompt_selector.save_checkpoint(local_global_step_folder)
 
         # save TransferQueue state for async modes so in-flight prompts (already fetched from the
@@ -1930,7 +1930,7 @@ class PPOTrainer(ABC):
 
     def prepare_step(self) -> dict:
         # CarbonTeq: active sampling dispatches its own rounds from inside the replay buffer.
-        if not isinstance(self.replay_buffer, ActiveSamplingReplayBuffer):
+        if not isinstance(getattr(self, "replay_buffer", None), ActiveSamplingReplayBuffer):
             self._add_batch_to_generate()
         if self.config.data.get("custom_dataloader") is not None and self.trainer_mode != "sync":
             # Ensure EOF/refill cannot interrupt a parameter-sync cycle after weights have changed.
@@ -2327,7 +2327,7 @@ class PPOTrainer(ABC):
                 and not distillation_loss_cfg.use_policy_gradient
             )
         global_batch_size = ppo_mini_batch_size
-        if int(self.config.trainer.v1.sampler.get("failed_group_attempts", 0) or 0):
+        if int(OmegaConf.select(self.config, "trainer.v1.sampler.failed_group_attempts", default=0) or 0):
             # TRL rescales the loss of an admitted partial batch to its retained rows
             # (``admission_loss_scale``); synthetic padding rows must not dilute it.
             real_rows = sum(not tag.get("is_padding", False) for tag in batch.tags)

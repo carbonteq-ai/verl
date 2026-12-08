@@ -469,13 +469,19 @@ def apply_monkey_patch(
         try:
             from trl.experimental.ppo import AutoModelForCausalLMWithValueHead  # type: ignore
         except ImportError:
-            from trl import AutoModelForCausalLMWithValueHead  # type: ignore
+            try:
+                from trl import AutoModelForCausalLMWithValueHead  # type: ignore
+            except ImportError:
+                # TRL >= 1.20 no longer ships the value-head wrapper; nothing to patch.
+                AutoModelForCausalLMWithValueHead = None
 
-        def state_dict(self, *args, **kwargs):
-            return torch.nn.Module.state_dict(self, *args, **kwargs)
+        if AutoModelForCausalLMWithValueHead is not None:
 
-        AutoModelForCausalLMWithValueHead.state_dict = state_dict
-        print("Monkey patch state_dict in AutoModelForCausalLMWithValueHead. ")
+            def state_dict(self, *args, **kwargs):
+                return torch.nn.Module.state_dict(self, *args, **kwargs)
+
+            AutoModelForCausalLMWithValueHead.state_dict = state_dict
+            print("Monkey patch state_dict in AutoModelForCausalLMWithValueHead. ")
 
     # TODO: VLM models only, unify monkey patch to LLM models.
     if model.config.model_type in ["qwen2_5_vl", "qwen2_vl"]:
@@ -558,8 +564,11 @@ def apply_monkey_patch(
         Qwen3VLMoeModel.forward = qwen3_vl_base_forward
         Qwen3VLForConditionalGeneration.forward = forward_with_normal_backend
         Qwen3VLMoeForConditionalGeneration.forward = forward_with_normal_backend
-        Qwen3VLMoeVisionModel.fast_pos_embed_interpolate = fast_pos_embed_interpolate
-        Qwen3VLVisionModel.fast_pos_embed_interpolate = fast_pos_embed_interpolate
+        # transformers >= 5.2x computes vision position embeddings without this method;
+        # only replace it where the model still defines it.
+        for vision_cls in (Qwen3VLMoeVisionModel, Qwen3VLVisionModel):
+            if hasattr(vision_cls, "fast_pos_embed_interpolate"):
+                vision_cls.fast_pos_embed_interpolate = fast_pos_embed_interpolate
         print(f"Monkey patch {model.__class__.__name__} model forward")
 
         # Step 1.5: patch Qwen3VLMoeTextSparseMoeBlock to fix transformers 4.57.3 bug
@@ -633,6 +642,7 @@ def apply_monkey_patch(
         )
 
         from verl.models.transformers.qwen3_5 import (
+            NATIVE_GATED_DELTA_NET_FORWARDS,
             fast_pos_embed_interpolate,
             forward_with_normal_backend,
             qwen3_5_base_forward,
@@ -641,6 +651,9 @@ def apply_monkey_patch(
         )
 
         if use_remove_padding or ulysses_sp_size > 1 or use_fused_kernels:
+            for gdn_cls in (Qwen3_5GatedDeltaNet, Qwen3_5MoeGatedDeltaNet):
+                if gdn_cls.forward is not qwen3_5_gated_delta_net_forward:
+                    NATIVE_GATED_DELTA_NET_FORWARDS.setdefault(gdn_cls, gdn_cls.forward)
             Qwen3_5Model.forward = qwen3_5_base_forward
             Qwen3_5MoeModel.forward = qwen3_5_base_forward
             Qwen3_5DecoderLayer.forward = qwen3_5_decoder_layer_forward
@@ -652,8 +665,11 @@ def apply_monkey_patch(
             print(f"Monkey patch {model.__class__.__name__} model forward")
 
         # Step 2: patch vision model to fix fsdp2 cpu_offload bug.
-        Qwen3_5VisionModel.fast_pos_embed_interpolate = fast_pos_embed_interpolate
-        Qwen3_5MoeVisionModel.fast_pos_embed_interpolate = fast_pos_embed_interpolate
+        # transformers >= 5.2x computes vision position embeddings without this method;
+        # only replace it where the model still defines it.
+        for vision_cls in (Qwen3_5VisionModel, Qwen3_5MoeVisionModel):
+            if hasattr(vision_cls, "fast_pos_embed_interpolate"):
+                vision_cls.fast_pos_embed_interpolate = fast_pos_embed_interpolate
         if ulysses_sp_size > 1:
             patch_vlm_for_ulysses_input_slicing(Qwen3_5TextModel)
             patch_vlm_for_ulysses_input_slicing(Qwen3_5MoeTextModel)
