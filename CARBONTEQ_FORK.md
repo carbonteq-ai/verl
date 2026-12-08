@@ -87,6 +87,18 @@ Validation of the candidate (2026-12-09):
   CI commits); the released-build qualification runs in Posttrain's veRL
   runtime image.
 
+Published (2026-12-09): release commit
+`0ddcbdf209ec54e49ca32b0d800f508c567fba6a`, annotated tag
+`carbonteq-v0.10.0.post1` (tag object `82d054c20f77e9994055d84e0a0872ad84df99fb`)
+on `origin/codex/verl-0.10.0-vllm035`; GitHub pre-release
+<https://github.com/carbonteq-ai/verl/releases/tag/carbonteq-v0.10.0.post1>.
+Built from two clean clones with `SOURCE_DATE_EPOCH` set to the commit time:
+the wheel is byte-identical and the sdists have identical members; `twine
+check` passes. Retained wheel `verl-0.10.0.post1-py3-none-any.whl` SHA-256
+`c4fa354a3db49ad6ea44c2edbffc52117085a8a857615956b19e94498030f4a3`; retained
+sdist `verl-0.10.0.post1.tar.gz` SHA-256
+`768829cf3c4f9f207a591f7240b82cb2d1a14fa432a84542217fe5d5b112b302`.
+
 Earlier status entries follow.
 
 Scoped engine arithmetic candidate (2026-10-02), basee7be1c24: independent
