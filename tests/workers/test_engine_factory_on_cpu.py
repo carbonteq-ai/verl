@@ -66,5 +66,5 @@ def test_training_worker_engine_factory_before_dispatch(monkeypatch, specialized
             optimizer_config=config.optimizer_config,
             checkpoint_config=config.checkpoint_config,
         )
-    assert dispatch == [(engine, dict(mesh_name="train", dp_rank=0, is_collect=True))]
+    assert dispatch == [(engine, dict(mesh_name="train", dp_rank=0, is_collect=True, is_mp_src=True))]
     assert worker.loss_fn is None
