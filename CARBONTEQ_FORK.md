@@ -2,6 +2,93 @@
 
 ## Status
 
+**Release `0.10.0.post1` (candidate, 2026-12-09).** The maintained line moves
+from upstream `v0.9.0` to upstream release `v0.10.0`
+(`769b3e600203af5257caad7b7cdb4588b75e4e2e`, 2026-12-02) and to the Posttrain
+0.5.0 runtime: torch 2.14.0+cu130, transformers 5.25.1 and CarbonTeq vLLM
+`carbonteq-v0.35.0.post1` (`e7fc2e7b193c4d8d83f9d68e72ee735a28f7a862`,
+upstream v0.35.0, Model Runner V2 only).
+
+Method. Upstream main already reached vLLM 0.34 (Model Runner V2) and torch
+2.14 in v0.10.0, so a rebase/merge is cheaper and safer than a hand port of
+post9 to vLLM 0.35. As with the v0.9.0 adoption (`cec7e74c`), the upstream tag
+is merged into the post9 release line (merge `9cb2db80`, parents `8e513f3b`
+and `769b3e60`). Each conflict keeps upstream's version where it supersedes
+ours and our behavior where upstream has no equivalent:
+
+- The V0 trainer was removed upstream (#8625). `main_ppo_v0.py` and
+  `ray_trainer.py` are dropped. TRL GRPO scaling (`_grpo_scaling_kwargs`), the
+  SAMPO advantage wiring and the speculative-decoding totals move into
+  upstream's `verl/trainer/ppo/trainer_utils.py`. The V0-only teacher-pool test
+  is dropped; the V1 trainer keeps the colocated teacher pool.
+- Packaging: upstream's uv-extras `pyproject.toml` is adopted with Python
+  3.13 allowed (`<3.14`), the CarbonTeq vLLM fork in the `vllm` extra and
+  transformers 5.25.1. `setup.py` keeps `transformers>=5.25.1,<5.26` and moves
+  TransferQueue to upstream's 0.1.12. Upstream's tracked `uv.lock` is not
+  regenerated; consumers lock their own environment.
+- `GlobalRequestLoadBalancer` moved upstream to `rollout/router.py` (ours was
+  the same code); our spec-decode Prometheus counters stay in `llm_server.py`.
+- FSDP scoring keeps fp32 promotion before temperature division and row-wise
+  half-precision log-probs, and adds upstream's batch-invariant sampler path
+  and score centering. Upstream's temperature-1 shortcut applies only to fp32
+  logits, where it is bit-identical.
+- Gradient sync combines upstream's `use_no_sync_for_gradient_accumulation`
+  with our singleton-DP rule. Staged-adapter weight sync is kept beside
+  upstream's `lora.resync_base`.
+- Padding helpers use upstream's `attention_padding_utils` fallback (it
+  supersedes our FlashAttention-free fallback).
+- Exact-refill `gen_batch_size` uses upstream's `resolve_gen_batch_size`,
+  extended with active sampling, whole-group refill and SAMPO.
+- Upstream removed `continuous_token`; upstream's `filter_groups.metric`
+  default (`reward`) is adopted. Generated trainer configs are regenerated.
+
+Port to vLLM 0.35 / transformers 5.25 (on top of the merge):
+
+- transformers 5.25 folded per-model multimodal causal-LM outputs into
+  `MultimodalCausalLMOutputWithPast`; Qwen2-VL, Qwen3-VL, GLM-4V and Qwen3.5
+  import it as a fallback.
+- transformers renamed `past_key_values`/`cache_params` to `cache`. The
+  Qwen3.5 decoder-layer and Gated DeltaNet patches accept either name; cached
+  (generation) forwards on the new cache API delegate to the native forward
+  recorded before patching (`NATIVE_GATED_DELTA_NET_FORWARDS`).
+- `fast_pos_embed_interpolate` no longer exists on Qwen3-VL/Qwen3.5 vision
+  models; the FSDP2 CPU-offload patch applies only where the method exists.
+- TRL 1.20 dropped `AutoModelForCausalLMWithValueHead`; its state-dict patch is
+  skipped when absent.
+- Model Runner V2 `speculator` and the removed MTP completeness guard were
+  already handled upstream.
+
+Regression: `tests/models/test_qwen35_packed_forward_on_gpu.py` checks the
+patched packed Qwen3.5 forward (three sequences, `cu_seqlens`) against the
+native per-sequence forward of the same random model.
+
+Validation of the candidate (2026-12-09):
+
+- CPU: every `*_on_cpu*` suite plus `tests/trainer` and `tests/model_merger`
+  on Python 3.13, torch 2.14.0+cu130, transformers 5.25.1, vLLM 0.35 fork,
+  Ray 2.56.1, TransferQueue 0.1.12: 2,637 passed, 44 skipped. The 22 failures
+  and 14 errors left are environmental and occur identically on pristine
+  upstream v0.10.0 in the same environment (missing local model checkouts for
+  the dataset/reward-loop suites, pytest-asyncio strict mode for
+  `test_rollout_trace_on_cpu.py`, no Megatron, a `print_cfg` subprocess without
+  hydra). Upstream additionally fails to import the SFT dataset module on
+  transformers 5.25; this release fixes that.
+- GPU, RTX 3070 Ti and RTX PRO 6000 (Blackwell):
+  `tests/models/test_qwen35_packed_forward_on_gpu.py` passes.
+- GPU end to end, RTX PRO 6000: two-step GRPO on Qwen3.5-0.8B with LoRA r8
+  (all-linear), FSDP2 actor, SDPA attention, remove-padding, vLLM rollout
+  (eager), n=4, batch 4, 32 synthetic addition prompts with the GSM8K rule
+  reward. Both steps completed with the adapter synced to vLLM between steps
+  (`update_weights` 0.80 s / 0.83 s) and a step-2 checkpoint saved.
+  pg_loss -0.163 / -0.137, grad_norm 2.81 / 2.85, reward mean 0.75 / 0.625,
+  actor-rollout probability correlation 0.99971 / 0.99956, mean |log p gap|
+  0.0121 / 0.0118. The container used the CarbonTeq vLLM v0.35.0rc2 build,
+  whose code is identical to `e7fc2e7b` (the rebase onto v0.35.0 added only
+  CI commits); the released-build qualification runs in Posttrain's veRL
+  runtime image.
+
+Earlier status entries follow.
+
 Scoped engine arithmetic candidate (2026-10-02), basee7be1c24: independent
 default-off FSDPEngineConfig.full_precision_matmul and math_sdpa cover the
 entire native FSDP train/eval context, including backward and recomputation.
@@ -669,7 +756,9 @@ does not make a newly built distribution release-qualified.
 Upstream repository: `https://github.com/verl-project/verl.git`
 
 Upstream base for the maintained line:
-`483b8a009ba3a97563edee3a19887e4862b8094a` (`v0.9.0`)
+`769b3e600203af5257caad7b7cdb4588b75e4e2e` (`v0.10.0`, from `0.10.0.post1`).
+Previous base: `483b8a009ba3a97563edee3a19887e4862b8094a` (`v0.9.0`, through
+`0.9.0.post9`).
 
 Reconstruction base for the published runtime delta:
 `553280b88afe4e7fbc4aefeff27bbf0a22e7c048`
@@ -1059,13 +1148,13 @@ one replay-buffer prompt group.
 
 ### Runtime dependency compatibility
 
-The runtime delta adds `orjson`, permits supported Transformers releases below
-5.15 while excluding known-broken 5.6.0, and selects CarbonTeq vLLM commit
-`37706e7d920abc97c705ffecee0919d64ef31485` in the `vllm` extra. That vLLM
-commit is based on upstream `75c71390d5b399f5397a9166920fc45902f99f14`
-(`v0.26.1rc0` development line) and carries both the earlier bounded
-TurboQuant cache correction and native Uno proposer documented in the vLLM
-fork's `CARBONTEQ_FORK.md`.
+The runtime delta adds `orjson` and selects CarbonTeq vLLM
+`e7fc2e7b193c4d8d83f9d68e72ee735a28f7a862` (`carbonteq-v0.35.0.post1`,
+upstream v0.35.0 `4cc0dd4c`) in the `vllm` extra of both `setup.py` and
+`pyproject.toml`. Transformers is pinned to the 5.25 line
+(`>=5.25.1,<5.26`) because the model patches target its module layout.
+Earlier releases selected vLLM `37706e7d` (v0.26 line) and, in Posttrain's
+locked runtime, `f09e4479` (`carbonteq-v0.29.1.dev4`).
 
 The framework's veRL runtime remains a separately locked Python environment.
 Its release lock independently selects the same immutable vLLM commit; the
