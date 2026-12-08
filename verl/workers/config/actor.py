@@ -20,13 +20,10 @@ from omegaconf import MISSING
 from verl.base_config import BaseConfig
 from verl.trainer.config import CheckpointConfig, RolloutCorrectionConfig
 from verl.utils.profiler.config import ProfilerConfig
-from verl.utils.qat import QATConfig
 
-from .checkpoint import McoreCheckpointConfig, MindSpeedCheckpointConfig
 from .engine import (
     FSDPEngineConfig,
     McoreEngineConfig,
-    MindSpeedEngineConfig,
     TorchtitanEngineConfig,
     VeOmniEngineConfig,
 )
@@ -40,9 +37,7 @@ __all__ = [
     "FSDPActorConfig",
     "McoreActorConfig",
     "VeOmniActorConfig",
-    "QATConfig",
     "TorchTitanActorConfig",
-    "MindSpeedActorConfig",
 ]
 
 
@@ -138,7 +133,6 @@ class ActorConfig(BaseConfig):
         optim (OptimizerConfig): Configuration for optimizer.
         use_fused_kernels (bool): Whether to use custom fused kernels (e.g., FlashAttention, fused MLP).
         data_loader_seed (int): Seed for data loader. If None, uses global seed.
-        router_replay (RouterReplayConfig): Configuration for router replay in MoE models.
     """
 
     _mutable_fields = BaseConfig._mutable_fields | {
@@ -155,7 +149,7 @@ class ActorConfig(BaseConfig):
     ppo_micro_batch_size: Optional[int] = None  # deprecate
     ppo_micro_batch_size_per_gpu: Optional[int] = None
     ppo_infer_micro_batch_size_per_gpu: Optional[int] = None
-    use_dynamic_bsz: bool = False
+    use_dynamic_bsz: bool = True
     ppo_max_token_len_per_gpu: int = 16384
     ppo_infer_max_token_len_per_gpu: int = 16384
     clip_ratio: float = 0.2
@@ -187,14 +181,12 @@ class ActorConfig(BaseConfig):
     engine: BaseConfig = field(default_factory=BaseConfig)
     rollout_n: int = MISSING  # must be override by sampling config
     model_config: HFModelConfig = field(default_factory=BaseConfig)
-    router_replay: RouterReplayConfig = field(default_factory=RouterReplayConfig)
 
     # Store global batch info for loss aggregation:
     # dp_size: data parallel size
     # batch_num_tokens: number of valid tokens in global batch
     # global_batch_size: global batch size
     global_batch_info: dict = field(default_factory=dict)
-    qat: QATConfig = field(default_factory=QATConfig)
 
     def __post_init__(self):
         """Validate actor configuration parameters."""
@@ -271,8 +263,6 @@ class McoreActorConfig(ActorConfig):
         strategy (str): Training strategy set to 'megatron' for Megatron parallelism.
         megatron (dict[str, Any]): Configuration for Megatron parallelism settings.
         profile (dict[str, Any]): Configuration for profiling settings.
-        checkpoint (McoreCheckpointConfig): Megatron-specific checkpoint config
-            that adds ``mbridge_config`` on top of the base checkpoint fields.
     """
 
     strategy: str = "megatron"
@@ -281,7 +271,7 @@ class McoreActorConfig(ActorConfig):
     megatron: McoreEngineConfig = field(default_factory=McoreEngineConfig)
     profile: dict[str, Any] = field(default_factory=dict)
     use_rollout_log_probs: bool = False
-    checkpoint: McoreCheckpointConfig = field(default_factory=McoreCheckpointConfig)
+    checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
 
     def __post_init__(self):
         """Validate FSDP actor configuration parameters."""
@@ -316,7 +306,7 @@ class FSDPActorConfig(ActorConfig):
     entropy_checkpointing: bool = False
     pad_to_length: bool = False
     fsdp_config: FSDPEngineConfig = field(default_factory=FSDPEngineConfig)
-    use_remove_padding: bool = False
+    use_remove_padding: bool = True
     use_rollout_log_probs: bool = False
 
     def __post_init__(self):
@@ -362,7 +352,7 @@ class VeOmniActorConfig(ActorConfig):
     strategy: str = "veomni"
     veomni: VeOmniEngineConfig = field(default_factory=VeOmniEngineConfig)
     pad_to_length: bool = False
-    use_remove_padding: bool = False
+    use_remove_padding: bool = True
     use_rollout_log_probs: bool = False
 
     def __post_init__(self):
@@ -394,37 +384,10 @@ class TorchTitanActorConfig(ActorConfig):
 
     strategy: str = "torchtitan"
     torchtitan: TorchtitanEngineConfig = field(default_factory=TorchtitanEngineConfig)
-    use_remove_padding: bool = False
+    use_remove_padding: bool = True
     use_rollout_log_probs: bool = False
 
     def __post_init__(self):
         """Validate TorchTitan actor configuration parameters."""
         super().__post_init__()
         self.engine = self.torchtitan
-
-
-@dataclass
-class MindSpeedActorConfig(ActorConfig):
-    """Configuration for mindspeed actor models.
-
-    The inheritance from BaseConfig provides omegaconf.DictConfig-like interface for a dataclass config.
-
-    Args:
-        strategy (str): Training strategy set to 'mindspeed' for mindspeed parallelism.
-        mindspeed (dict[str, Any]): Configuration for mindspeed parallelism settings.
-        profile (dict[str, Any]): Configuration for profiling settings.
-        use_rollout_log_probs (bool): Whether to use log probabilities from rollout engine.
-        checkpoint (MindSpeedCheckpointConfig): MindSpeed-specific checkpoint config
-            (inherits ``mbridge_config`` from :class:`McoreCheckpointConfig`).
-    """
-
-    strategy: str = "mindspeed"
-    mindspeed: MindSpeedEngineConfig = field(default_factory=MindSpeedEngineConfig)
-    profile: dict[str, Any] = field(default_factory=dict)
-    use_rollout_log_probs: bool = False
-    checkpoint: MindSpeedCheckpointConfig = field(default_factory=MindSpeedCheckpointConfig)
-
-    def __post_init__(self):
-        """Validate MindSpeed actor configuration parameters."""
-        super().__post_init__()
-        self.engine = self.mindspeed

@@ -42,9 +42,9 @@ install_requires = [
     "torchdata",
     "transferqueue==0.1.8",
     "tensordict>=0.8.0,<=0.10.0,!=0.9.0",
-    # 5.6.0 ships a broken flash-attention path (crashes on s_aux=None for
-    # sink-less models); fixed in 5.6.1. See huggingface/transformers#45588.
-    "transformers>=5.5.3,!=5.6.0,<5.15.0",
+    # CarbonTeq: the model patches target the transformers 5.25 module layout
+    # (shared multimodal outputs, ``cache`` instead of ``past_key_values``).
+    "transformers>=5.25.1,<5.26",
     "uvicorn",
     "wandb",
     "packaging>=20.0",
@@ -55,12 +55,13 @@ TEST_REQUIRES = ["pytest", "pre-commit", "py-spy", "pytest-asyncio", "pytest-rer
 # Empty since PRIME code scoring dropped `pyext`; kept so `verl[prime]` stays installable.
 PRIME_REQUIRES = []
 GEO_REQUIRES = ["mathruler", "torchvision", "qwen_vl_utils"]
-GPU_REQUIRES = ["liger-kernel", "flash-attn"]
+GPU_REQUIRES = ["liger-kernel==0.8.4", "flash-attn"]
 QLORA_REQUIRES = ["bitsandbytes>=0.43.3"]
 MATH_REQUIRES = ["math-verify"]  # Add math-verify as an optional dependency
 VLLM_REQUIRES = [
     "tensordict>=0.8.0,<=0.10.0,!=0.9.0",
-    "vllm @ git+https://github.com/carbonteq-ai/vllm.git@37706e7d920abc97c705ffecee0919d64ef31485",
+    # CarbonTeq vLLM carbonteq-v0.35.0.post1 (upstream v0.35.0, Model Runner V2 only).
+    "vllm @ git+https://github.com/carbonteq-ai/vllm.git@e7fc2e7b193c4d8d83f9d68e72ee735a28f7a862",
 ]
 TRTLLM_REQUIRES = ["tensorrt-llm>=1.2.0rc6"]
 SGLANG_REQUIRES = [
@@ -69,6 +70,7 @@ SGLANG_REQUIRES = [
     "torch==2.9.1",
 ]
 TRL_REQUIRES = ["trl<=0.9.6"]
+MCORE_REQUIRES = ["megatron-bridge"]
 
 extras_require = {
     "test": TEST_REQUIRES,

@@ -16,7 +16,7 @@ import torch
 
 from verl.protocol import DataProto
 from verl.trainer.ppo.core_algos import AdvantageEstimator, compute_sampo_outcome_advantage
-from verl.trainer.ppo.ray_trainer import compute_advantage
+from verl.trainer.ppo.trainer_utils import compute_advantage
 
 
 def _config(*, normalization: str = "mean"):

@@ -86,22 +86,21 @@ class ServerAdapter(BaseRollout):
         self.rollout_rank = rank % rollout_world_size
         self.node_rank = self.rollout_rank // local_world_size
 
-        # Map each trainer rank to its co-located vLLM server so weight-update
-        # IPC handles stay on the GPU where they were created. Offset math
-        # assumes prefill_replicas == 1 (enforced by vLLMPDReplica); if that
-        # ever lifts, update both this block and vLLMPDReplica.launch_servers.
+        # Match launch_servers: all prefill engines, then all decode engines.
+        # Each engine's TP-rank-0 controls that engine's weight-update RPC.
         self._pd_role: Optional[str] = None
         self._pd_server_index: Optional[int] = None
         self._pd_tp_local_rank: Optional[int] = None
         if disagg is not None and getattr(disagg, "enabled", False):
-            footprint = prefill_tp + disagg.decode_replicas * decode_tp
+            prefill_span = prefill_tp * disagg.prefill_replicas
+            footprint = prefill_span + disagg.decode_replicas * decode_tp
             local = self.rollout_rank % footprint
-            if local < prefill_tp:
+            if local < prefill_span:
                 self._pd_role = "prefill"
-                self._pd_server_index = 0
-                self._pd_tp_local_rank = local
+                self._pd_server_index = local // prefill_tp
+                self._pd_tp_local_rank = local % prefill_tp
             else:
-                off = local - prefill_tp
+                off = local - prefill_span
                 self._pd_role = "decode"
                 self._pd_server_index = off // decode_tp
                 self._pd_tp_local_rank = off % decode_tp
@@ -128,15 +127,10 @@ class ServerAdapter(BaseRollout):
         else:
             self.sleep_level = VLLM_SLEEP_LEVEL
 
-        # Use replica_rank + node-local rank to form ZMQ handle instead of GPU UUID,
-        # because CheckpointEngineWorker and vLLM worker may see different GPU UUIDs
-        # when CUDA_VISIBLE_DEVICES differs between processes (common on ROCm/AMD).
-        # Must use node-local rank (not rollout_rank) so it matches vLLM worker's
-        # local_rank on every node. Include replica_rank to avoid collisions when
-        # multiple replicas share a node, and the Ray job id so two independent
-        # verl jobs on the same host (or a new run after a crashed one with a
-        # stale socket file) cannot collide on the shared /tmp namespace.
-        local_rank = self.rollout_rank % local_world_size
+        # PD receivers add VERL_ZMQ_BASE_TRAINER_RANK to the engine-local rank.
+        # Ordinary replicas retain node-local IPC ranks. Job/replica identifiers
+        # keep independent engines and jobs out of each other's IPC namespace.
+        local_rank = self.rollout_rank if self._pd_role is not None else self.rollout_rank % local_world_size
         job_id = ray.get_runtime_context().get_job_id()
         self.zmq_handle = f"ipc:///tmp/rl-colocate-zmq-{job_id}-replica-{self.replica_rank}-rank-{local_rank}.sock"
 
@@ -157,7 +151,10 @@ class ServerAdapter(BaseRollout):
         if self.server_handle is None:
             prefix = self._get_server_name_prefix()
             if self._pd_role == "prefill":
-                actor_name = f"{prefix}server_{self.replica_rank}_0"
+                if self.config.disaggregation.prefill_replicas == 1:
+                    actor_name = f"{prefix}server_{self.replica_rank}_0"
+                else:
+                    actor_name = f"{prefix}server_prefill_{self.replica_rank}_{self._pd_server_index}_0"
             elif self._pd_role == "decode":
                 actor_name = f"{prefix}server_decode_{self.replica_rank}_{self._pd_server_index}"
             else:
@@ -205,6 +202,36 @@ class ServerAdapter(BaseRollout):
         if self.config.free_cache_engine and self._ensure_server_handle():
             await self.server_handle.sleep.remote()
 
+    async def get_weight_ownership(self):
+        """This worker's ``RolloutLayout``, reported by its vLLM worker.
+
+        Every rollout worker needs its own layout, not only the one holding the server handle, so
+        each asks the replica's server and picks its entry from the per-worker ``collective_rpc``
+        results, which are ordered by rank within the replica.
+        """
+        from verl.workers.rollout.base import RolloutLayout
+
+        if self._pd_role is not None:
+            return None
+        if self.server_handle is None:
+            # node 0's server: the other nodes of a multi-node replica run vLLM headless, without an engine
+            actor_name = f"{self._get_server_name_prefix()}server_{self.replica_rank}_0"
+            try:
+                handle = ray.get_actor(actor_name)
+            except ValueError:
+                logger.warning(f"get_weight_ownership: server actor {actor_name} not found; assuming full ownership")
+                return None
+        else:
+            handle = self.server_handle
+        results = await handle.collective_rpc.remote("get_weight_ownership")
+        if not results or self.rollout_rank >= len(results):
+            logger.warning(
+                f"get_weight_ownership: {len(results or [])} vLLM workers for rollout rank {self.rollout_rank}; "
+                "assuming full ownership"
+            )
+            return None
+        return RolloutLayout.from_dict(results[self.rollout_rank])
+
     @torch.no_grad()
     async def update_weights(
         self,
@@ -213,9 +240,9 @@ class ServerAdapter(BaseRollout):
         wire_format: str = "named_tensors",
         **kwargs,
     ):
-        """Update model weights via CUDA IPC (fallback to shared memory if IPC not supported) to inference workers."""
+        """Update rollout weights via colocated CUDA IPC or shared memory."""
         assert wire_format == "named_tensors", (
-            f"vLLM rollout only consumes full named tensors; got wire_format={wire_format!r}"
+            f"vLLM ServerAdapter supports wire_format='named_tensors'; got {wire_format!r}"
         )
         start_time = time.time()
 

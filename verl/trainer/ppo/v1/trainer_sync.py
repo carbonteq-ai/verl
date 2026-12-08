@@ -41,3 +41,5 @@ class PPOTrainerSync(PPOTrainer):
         self._pending_rollout_metrics = self.llm_server_manager.collect_spec_decode_metrics()
         # sleep all replicas to discard weights and kv cache
         self.checkpoint_manager.sleep_replicas()
+        if self.curr_step_profile:
+            self._stop_rollout_profiling()

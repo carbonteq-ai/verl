@@ -29,9 +29,36 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _vocab_parallel_embedding_stubs():
+    """Stubs standing in for vLLM's ``VocabParallelEmbedding``, or {} if vLLM is real.
+
+    ``weight_update_utils`` imports that class at module scope for tied-alias
+    detection, so loading it on CPU needs a placeholder. Nothing the CPU tests
+    build is an embedding, so an empty class matches no module and yields no
+    aliases -- the same answer the real class gives for those fakes.
+    """
+    try:
+        importlib.import_module("vllm.model_executor.layers.vocab_parallel_embedding")
+    except ImportError:
+        pass
+    else:
+        return {}
+
+    names = [
+        "vllm",
+        "vllm.model_executor",
+        "vllm.model_executor.layers",
+        "vllm.model_executor.layers.vocab_parallel_embedding",
+    ]
+    stubs = {name: sys.modules.get(name) or types.ModuleType(name) for name in names}
+    stubs[names[-1]].VocabParallelEmbedding = type("VocabParallelEmbedding", (), {})
+    return stubs
 
 
 def _load_weight_update_utils():
@@ -39,7 +66,18 @@ def _load_weight_update_utils():
     spec = importlib.util.spec_from_file_location("weight_update_utils", module_path)
     module = importlib.util.module_from_spec(spec)
     assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
+
+    stubs = _vocab_parallel_embedding_stubs()
+    saved = {name: sys.modules.get(name) for name in stubs}
+    try:
+        sys.modules.update(stubs)
+        spec.loader.exec_module(module)
+    finally:
+        for name, prev in saved.items():
+            if prev is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
     return module
 
 
@@ -101,11 +139,23 @@ def _load_vllm_rollout_utils():
 
     fake_vllm_quant = types.ModuleType("verl.utils.vllm.vllm_quant_utils")
     fake_vllm_quant.apply_vllm_quant_patches = lambda: None
-    fake_vllm_quant.is_fp8_model = lambda config: False
-    fake_vllm_quant.load_quanted_weights = lambda *a, **k: []
+    fake_vllm_quant.configure_fp8_ignored_layers_match_mode = lambda config: None
+    fake_vllm_quant.is_quantized_model = lambda config: False
+    fake_vllm_quant.refresh_rocm_attention_weight_caches = lambda model: None
+    fake_vllm_quant.reset_uncalibrated_kv_cache_scales = lambda model: None
 
-    fake_platform = types.ModuleType("verl.plugin.platform")
-    fake_platform.get_platform = lambda: None
+    fake_rocm_expert_map = types.ModuleType("verl.utils.vllm.rocm_vllm_moe_expert_map")
+    fake_rocm_expert_map.restore_moe_expert_maps = lambda model: None
+
+    fake_bucketed_transfer = types.ModuleType("verl.workers.rollout.vllm_rollout.bucketed_weight_transfer")
+    fake_bucketed_transfer.BucketedWeightReceiver = None
+
+    # NOTE: deliberately do NOT stub verl.plugin.platform. It is lightweight and
+    # imports fine on CPU. verl.utils.device binds `get_platform` at import time, so
+    # a `lambda: None` stub gets baked into verl.utils.device during this window;
+    # because only the keys in `fakes` below are restored, that fake would leak
+    # process-wide and later tests would crash in get_device_name() with
+    # "'NoneType' object has no attribute 'device_name'".
 
     # Minimal stubs for the heavyweight vllm.lora.* imports pulled in by
     # ``verl/utils/vllm/utils.py`` (which also defines ``resolve_weight_name``).
@@ -136,7 +186,8 @@ def _load_vllm_rollout_utils():
         "verl.utils.vllm": fake_vllm_utils,
         "verl.utils.vllm.patch": fake_vllm_patch,
         "verl.utils.vllm.vllm_quant_utils": fake_vllm_quant,
-        "verl.plugin.platform": fake_platform,
+        "verl.utils.vllm.rocm_vllm_moe_expert_map": fake_rocm_expert_map,
+        "verl.workers.rollout.vllm_rollout.bucketed_weight_transfer": fake_bucketed_transfer,
         "verl.workers.rollout.vllm_rollout.weight_update_utils": _weight_update_utils,
     }
 
@@ -215,6 +266,11 @@ class _FakeModel:
         del remove_duplicate
         yield from self._params.items()
 
+    def named_modules(self, remove_duplicate: bool = False):
+        # Flat fake: only the root, so tied-embedding alias detection finds nothing.
+        del remove_duplicate
+        yield "", self
+
     def named_buffers(self):
         return iter(())
 
@@ -233,6 +289,7 @@ class _FakeVllmConfig:
 def _make_worker(model):
     worker = object.__new__(vLLMColocateWorkerExtension)
     worker.model_runner = types.SimpleNamespace(model=model, vllm_config=_FakeVllmConfig(), drafter=None)
+    worker._is_nvfp4_packed = False
     return worker
 
 
@@ -645,10 +702,8 @@ class _FakeBucketReceiver:
 
 def test_update_weights_from_ipc_accumulates_lora_across_buckets(monkeypatch):
     """A LoRA adapter split across two buckets yields one add_lora with all tensors."""
-    import verl.workers.rollout.vllm_rollout.bucketed_weight_transfer as bwt
-
     monkeypatch.setattr(
-        bwt,
+        _vllm_rollout_utils,
         "BucketedWeightReceiver",
         lambda *a, **k: _FakeBucketReceiver(
             [
@@ -670,8 +725,7 @@ def test_update_weights_from_ipc_accumulates_lora_across_buckets(monkeypatch):
     worker.remove_lora = lambda lora_id: None
     worker.device = torch.device("cpu")
     worker.local_rank = 0
-    worker._is_qat_model = False
-    worker._is_modelopt_qat = False
+    worker._is_nvfp4_packed = False
     worker._get_zmq_handle = lambda: "ipc:///tmp/test-bucketed-lora.sock"
 
     worker.update_weights_from_ipc(peft_config={"r": 1}, base_sync_done=True)
@@ -686,10 +740,8 @@ def test_update_weights_from_ipc_accumulates_lora_across_buckets(monkeypatch):
 
 def test_update_weights_from_ipc_standard_loads_per_bucket(monkeypatch):
     """Standard (non-LoRA) base sync loads every bucket immediately (no accumulation)."""
-    import verl.workers.rollout.vllm_rollout.bucketed_weight_transfer as bwt
-
     monkeypatch.setattr(
-        bwt,
+        _vllm_rollout_utils,
         "BucketedWeightReceiver",
         lambda *a, **k: _FakeBucketReceiver(
             [
@@ -706,15 +758,149 @@ def test_update_weights_from_ipc_standard_loads_per_bucket(monkeypatch):
     worker = _make_worker(model)
     worker.device = torch.device("cpu")
     worker.local_rank = 0
-    worker._is_qat_model = False
-    worker._is_modelopt_qat = False
+    worker._is_nvfp4_packed = False
     worker._get_zmq_handle = lambda: "ipc:///tmp/test-bucketed-std.sock"
 
-    # Bypass the post-load process_weights_after_loading (needs real vLLM).
-    fake_loader_utils = types.ModuleType("vllm.model_executor.model_loader.utils")
-    fake_loader_utils.process_weights_after_loading = lambda *a, **k: None
-    monkeypatch.setitem(sys.modules, "vllm.model_executor.model_loader.utils", fake_loader_utils)
+    # Bypass vLLM's reload lifecycle (needs real vLLM).
+    _install_fake_reload(monkeypatch, [])
 
     worker.update_weights_from_ipc(peft_config=None, base_sync_done=False)
 
     assert loaded == ["q.weight", "k.weight"]
+
+
+class _FakeTiedModel:
+    """Two qualnames over one shared embedding parameter, as tied models expose."""
+
+    def __init__(self, shared: torch.Tensor, prefix: str = "", mapper=None):
+        from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
+
+        # Bypass __init__: it needs a distributed TP group we do not have here.
+        self._embed = object.__new__(VocabParallelEmbedding)
+        self._embed.named_parameters = lambda remove_duplicate=False: iter([("weight", shared)])
+        self._other = torch.nn.Linear(1, 1)
+        self._prefix = prefix
+        if mapper is not None:
+            self.hf_to_vllm_mapper = mapper
+
+    def named_modules(self, remove_duplicate: bool = False):
+        del remove_duplicate
+        yield "", self
+        yield f"{self._prefix}model.embed_tokens", self._embed
+        yield f"{self._prefix}lm_head", self._embed
+        yield "other", self._other
+
+
+def test_tied_embedding_aliases_keeps_first_qualname_canonical():
+    """The first traversed qualname wins; later ones are reported as aliases."""
+    pytest.importorskip("vllm")
+    from verl.workers.rollout.vllm_rollout.weight_update_utils import tied_embedding_aliases
+
+    model = _FakeTiedModel(torch.zeros(2))
+
+    # model.embed_tokens is reached first, so only lm_head is an alias.
+    assert tied_embedding_aliases(model) == {"lm_head.weight"}
+
+
+def test_drop_tied_alias_updates_removes_only_the_alias():
+    """vLLM 0.29 rejects a bucket carrying just the alias, so the alias is dropped."""
+    pytest.importorskip("vllm")
+    from verl.workers.rollout.vllm_rollout.weight_update_utils import drop_tied_alias_updates
+
+    model = _FakeTiedModel(torch.zeros(2))
+    updates = [("lm_head.weight", torch.ones(2)), ("q.weight", torch.ones(1))]
+
+    assert [name for name, _ in drop_tied_alias_updates(model, updates)] == ["q.weight"]
+
+
+def test_drop_tied_alias_updates_passes_untied_models_through():
+    """No tied embedding means nothing is filtered."""
+    pytest.importorskip("vllm")
+    from verl.workers.rollout.vllm_rollout.weight_update_utils import drop_tied_alias_updates
+
+    model = _FakeModel({"q.weight": torch.empty(0)})
+    updates = [("q.weight", torch.ones(1)), ("lm_head.weight", torch.ones(2))]
+
+    assert drop_tied_alias_updates(model, updates) == updates
+
+
+def test_drop_tied_alias_updates_maps_checkpoint_names_before_matching():
+    """Wrapped models name the alias differently than the checkpoint does.
+
+    Qwen3.5-VL sends ``lm_head.weight`` for what vLLM calls
+    ``language_model.lm_head.weight``; matching raw names misses it and vLLM then
+    rejects the bucket.
+    """
+    pytest.importorskip("vllm")
+    from vllm.model_executor.models.utils import WeightsMapper
+
+    from verl.workers.rollout.vllm_rollout.weight_update_utils import drop_tied_alias_updates
+
+    mapper = WeightsMapper(orig_to_new_prefix={"lm_head.": "language_model.lm_head."})
+    model = _FakeTiedModel(torch.zeros(2), prefix="language_model.", mapper=mapper)
+    updates = [("lm_head.weight", torch.ones(2)), ("q.weight", torch.ones(1))]
+
+    assert [name for name, _ in drop_tied_alias_updates(model, updates)] == ["q.weight"]
+
+
+# ---------------------------------------------------------------------------
+# The standard sync brackets the buckets with vLLM's reload lifecycle, which restores
+# the checkpoint layout before the first bucket and post-processes after the last.
+# These stub the receiver and the lifecycle, so they run without vLLM.
+# ---------------------------------------------------------------------------
+
+
+def _install_fake_receiver(monkeypatch, buckets):
+    monkeypatch.setattr(_vllm_rollout_utils, "BucketedWeightReceiver", lambda *a, **k: _FakeBucketReceiver(buckets))
+
+
+def _install_fake_reload(monkeypatch, events):
+    """Record vLLM's reload lifecycle calls (start_reload / finish_reload)."""
+    reload = types.ModuleType("vllm.model_executor.model_loader.reload")
+    reload.start_reload = lambda model: events.append("start_reload")
+    reload.finish_reload = lambda model, model_config, device: events.append("finish_reload")
+    monkeypatch.setitem(sys.modules, reload.__name__, reload)
+
+
+def _staging_sync_worker(model):
+    worker = _make_worker(model)
+    worker.device = torch.device("cpu")
+    worker.local_rank = 0
+    worker._is_nvfp4_packed = False
+    worker._get_zmq_handle = lambda: "ipc:///tmp/test-bucketed-moe-staging.sock"
+    return worker
+
+
+def test_standard_sync_loads_between_start_and_finish_reload(monkeypatch):
+    """The tensors handed to load_weights are the receiver's views into its reused buffer."""
+    events = []
+    _install_fake_reload(monkeypatch, events)
+    bucket_buffer = torch.zeros(2)
+    views = [bucket_buffer[0:1], bucket_buffer[1:2]]
+    _install_fake_receiver(monkeypatch, [([("q.weight", views[0])], False), ([("k.weight", views[1])], True)])
+    model = _FakeModel({"q.weight": torch.empty(0), "k.weight": torch.empty(0)})
+    loaded = []
+
+    def _load(weights):
+        for name, tensor in weights:
+            events.append(f"load:{name}")
+            loaded.append(tensor)
+
+    model.load_weights = _load
+    _staging_sync_worker(model).update_weights_from_ipc(peft_config=None, base_sync_done=False)
+
+    assert events == ["start_reload", "load:q.weight", "load:k.weight", "finish_reload"]
+    assert [t.data_ptr() for t in loaded] == [v.data_ptr() for v in views]
+
+
+def test_lora_adapter_sync_skips_the_reload(monkeypatch):
+    events = []
+    _install_fake_reload(monkeypatch, events)
+    _install_fake_receiver(monkeypatch, [([("lora.A.weight", torch.ones(1))], True)])
+    worker = _staging_sync_worker(_FakeModel({"q.base_layer.weight": torch.empty(0)}))
+    worker.add_lora = lambda request: events.append("add_lora")
+    worker.remove_lora = lambda lora_id: None
+
+    worker.update_weights_from_ipc(peft_config={"r": 1}, base_sync_done=True)
+
+    assert events == ["add_lora"]

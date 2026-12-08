@@ -46,11 +46,14 @@ def lora_weights_mapper(model):
     mapper = getattr(model, "hf_to_vllm_mapper", None)
     if mapper is None:
         return None
-    rename = getattr(mapper, "get_rename_mapper", None)
+    # vLLM 0.29 renamed get_unstacked_mapper -> get_rename_mapper.
+    rename = getattr(mapper, "get_rename_mapper", None) or getattr(mapper, "get_unstacked_mapper", None)
     return rename() if callable(rename) else mapper
 
 
 class VLLMHijack:
+    """Install verl's in-memory LoRA adapter loader into vLLM."""
+
     @staticmethod
     def hijack():
         def hijack__load_adapter(self, lora_request: TensorLoRARequest) -> LoRAModel:
